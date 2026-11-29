@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>4K60 Baker</title>
+</head>
+<body style="margin:0;background:#000;overflow:hidden">
+<canvas id="stage" width="3840" height="2160"></canvas>
+<script src="data/scene.js"></script>
+<script>
+(() => {
+  "use strict";
+
+  const SCENE = window.SWF_SCENE;
+  const META = SCENE.meta;
+  const TWIPS_W = META.width * 20;      // 9600
+  const CROP_Y_TWIPS = 900;             // 45 px
+  const CROP_H_TWIPS = 5400;            // 270 px (exact 16:9)
+  const SUBTITLE_TARGET_TY = 5640;      // Move Depth 371 subtitles from y=6500 (325px) into 16:9 bottom (282..308px)
+  const HIDDEN_CREDIT_CHAR_IDS = new Set([878, 881, 888, 891]); // 東方乙女特設, Replay, IOSYS Official Site, Google検索
+
+  const ID_MATRIX = [1, 0, 0, 1, 0, 0];
+  const ID_CXFORM = [256, 256, 256, 256, 0, 0, 0, 0];
+  const TWO_PI = Math.PI * 2;
+  const BITMAP_META = META.bitmapMeta || {};
+
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  const bitmapImages = new Map();
+  const bitmapPatterns = new Map();
+
+  function loadBitmaps() {
+    const entries = Object.entries(SCENE.bitmaps || {});
+    return Promise.all(entries.map(([id, src]) => new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => { bitmapImages.set(String(id), img); resolve(); };
+      img.onerror = () => resolve();
+      img.src = src;
+    })));
+  }
+
+  function wrapPi(a) {
+    let r = (a + Math.PI) % TWO_PI;
+    if (r < 0) r += TWO_PI;
+    return r - Math.PI;
+  }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerpColor(c1, c2, t) {
+    return [c1[0]+(c2[0]-c1[0])*t, c1[1]+(c2[1]-c1[1])*t, c1[2]+(c2[2]-c1[2])*t, c1[3]+(c2[3]-c1[3])*t];
+  }
+  function lerpMatrix(m1, m2, t) {
+    return [
+      m1[0]+(m2[0]-m1[0])*t, m1[1]+(m2[1]-m1[1])*t, m1[2]+(m2[2]-m1[2])*t,
+      m1[3]+(m2[3]-m1[3])*t, m1[4]+(m2[4]-m1[4])*t, m1[5]+(m2[5]-m1[5])*t,
+    ];
+  }
+  function interpMatrix(m0, m1, t) {
+    if (t <= 0) return m0;
+    if (t >= 1) return m1;
+    if (m0[0]===m1[0] && m0[1]===m1[1] && m0[2]===m1[2] && m0[3]===m1[3] && m0[4]===m1[4] && m0[5]===m1[5]) return m0;
+    const det0 = m0[0]*m0[3] - m0[1]*m0[2];
+    const det1 = m1[0]*m1[3] - m1[1]*m1[2];
+    if (det0 * det1 <= 1e-8) return lerpMatrix(m0, m1, t);
+    const sign = det0 < 0 ? -1 : 1;
+    const sx0 = Math.hypot(m0[0], m0[1]), sy0 = Math.hypot(m0[2], m0[3]) * sign;
+    const sx1 = Math.hypot(m1[0], m1[1]), sy1 = Math.hypot(m1[2], m1[3]) * sign;
+    const rx0 = Math.atan2(m0[1], m0[0]), rx1 = Math.atan2(m1[1], m1[0]);
+    const ry0 = Math.atan2(-m0[2]*sign, m0[3]*sign), ry1 = Math.atan2(-m1[2]*sign, m1[3]*sign);
+    const sx = sx0 + (sx1 - sx0) * t, sy = sy0 + (sy1 - sy0) * t;
+    const rx = rx0 + wrapPi(rx1 - rx0) * t, ry = ry0 + wrapPi(ry1 - ry0) * t;
+    return [sx*Math.cos(rx), sx*Math.sin(rx), -sy*Math.sin(ry), sy*Math.cos(ry), m0[4]+(m1[4]-m0[4])*t, m0[5]+(m1[5]-m0[5])*t];
+  }
+  function interpCx(c0, c1, t) {
+    if (t <= 0 || !c1) return c0;
+    return [
+      c0[0]+(c1[0]-c0[0])*t, c0[1]+(c1[1]-c0[1])*t, c0[2]+(c1[2]-c0[2])*t, c0[3]+(c1[3]-c0[3])*t,
+      c0[4]+(c1[4]-c0[4])*t, c0[5]+(c1[5]-c0[5])*t, c0[6]+(c1[6]-c0[6])*t, c0[7]+(c1[7]-c0[7])*t,
+    ];
+  }
+  function shouldInterpMatrix(inst, m0, m1, next2Mat) {
+    const dx = m1[4] - m0[4], dy = m1[5] - m0[5];
+    const distPx = Math.hypot(dx, dy) / 20;
+    if (distPx > 350) return false;
+    const angDeg = Math.abs(wrapPi(Math.atan2(m1[1], m1[0]) - Math.atan2(m0[1], m0[0]))) * 180 / Math.PI;
+    if (angDeg > 75) return false;
+    const s0 = Math.max(1e-4, Math.hypot(m0[0], m0[1])), s1 = Math.max(1e-4, Math.hypot(m1[0], m1[1]));
+    if (Math.max(s1/s0, s0/s1) > 3.0) return false;
+    if (distPx > 120) {
+      if (inst.prevMatrix) {
+        const pdx = m0[4] - inst.prevMatrix[4], pdy = m0[5] - inst.prevMatrix[5];
+        const pDistPx = Math.hypot(pdx, pdy) / 20;
+        if (dx*pdx + dy*pdy < 0 || (pDistPx > 0.1 && distPx > pDistPx * 3.5)) return false;
+      }
+      if (next2Mat) {
+        const ndx = next2Mat[4] - m1[4], ndy = next2Mat[5] - m1[5];
+        if (dx*ndx + dy*ndy < 0 && distPx > 200) return false;
+      }
+    }
+    return true;
+  }
+  function isIdentityCx(cx) {
+    return cx[0]===256 && cx[1]===256 && cx[2]===256 && cx[3]===256 && cx[4]===0 && cx[5]===0 && cx[6]===0 && cx[7]===0;
+  }
+  function composeCx(p, c) {
+    if (!c) return p; if (!p) return c;
+    if (isIdentityCx(p)) return c; if (isIdentityCx(c)) return p;
+    return [
+      (p[0]*c[0])/256, (p[1]*c[1])/256, (p[2]*c[2])/256, (p[3]*c[3])/256,
+      (c[4]*p[0])/256+p[4], (c[5]*p[1])/256+p[5], (c[6]*p[2])/256+p[6], (c[7]*p[3])/256+p[7],
+    ];
+  }
+  function clamp255(v) { return v < 0 ? 0 : v > 255 ? 255 : v | 0; }
+  function rgbaStr(c, cx) {
+    let r = c[0], g = c[1], b = c[2], a = c[3];
+    if (cx && !isIdentityCx(cx)) {
+      r = clamp255((r * cx[0]) / 256 + cx[4]);
+      g = clamp255((g * cx[1]) / 256 + cx[5]);
+      b = clamp255((b * cx[2]) / 256 + cx[6]);
+      a = clamp255((a * cx[3]) / 256 + cx[7]);
+    }
+    return `rgba(${r},${g},${b},${(a / 255).toFixed(4)})`;
+  }
+
+  function traceStaticPaths(c2d, paths) {
+    for (let i = 0; i < paths.length; i++) {
+      const p = paths[i];
+      c2d.moveTo(p[0], p[1]);
+      let j = 2;
+      while (j < p.length) {
+        if (p[j] === 0) { c2d.lineTo(p[j+1], p[j+2]); j += 3; }
+        else { c2d.quadraticCurveTo(p[j+1], p[j+2], p[j+3], p[j+4]); j += 5; }
+      }
+    }
+  }
+  function traceMorphPaths(c2d, paths, t) {
+    for (let i = 0; i < paths.length; i++) {
+      const p = paths[i];
+      c2d.moveTo(lerp(p[0], p[2], t), lerp(p[1], p[3], t));
+      let j = 4;
+      while (j < p.length) {
+        if (p[j] === 0) {
+          c2d.lineTo(lerp(p[j+1], p[j+3], t), lerp(p[j+2], p[j+4], t)); j += 5;
+        } else {
+          c2d.quadraticCurveTo(
+            lerp(p[j+1], p[j+5], t), lerp(p[j+2], p[j+6], t),
+            lerp(p[j+3], p[j+7], t), lerp(p[j+4], p[j+8], t)
+          );
+          j += 9;
+        }
+      }
+    }
+  }
+
+  function drawRoundedRect(c2d, x, y, w, h, r) {
+    c2d.beginPath();
+    c2d.moveTo(x + r, y);
+    c2d.lineTo(x + w - r, y);
+    c2d.quadraticCurveTo(x + w, y, x + w, y + r);
+    c2d.lineTo(x + w, y + h - r);
+    c2d.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    c2d.lineTo(x + r, y + h);
+    c2d.quadraticCurveTo(x, y + h, x, y + h - r);
+    c2d.lineTo(x, y + r);
+    c2d.quadraticCurveTo(x, y, x + r, y);
+    c2d.closePath();
+  }
+
+  function drawBitmapMetaOverlay(c2d, lines, boxX, boxY) {
+    if (!lines || lines.length === 0) return;
+    c2d.save();
+    const fontSize = 122;
+    const lineHeight = 168;
+    const padX = 120;
+    const padY = 85;
+    c2d.font = `500 ${fontSize}px "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    c2d.textBaseline = "top";
+    c2d.textAlign = "left";
+    let maxW = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const w = c2d.measureText(lines[i]).width;
+      if (w > maxW) maxW = w;
+    }
+    const boxW = maxW + padX * 2;
+    const boxH = lines.length * lineHeight - (lineHeight - fontSize) + padY * 2;
+    c2d.fillStyle = "rgba(0, 0, 0, 0.38)";
+    drawRoundedRect(c2d, boxX, boxY, boxW, boxH, 60);
+    c2d.fill();
+    c2d.shadowColor = "rgba(0, 0, 0, 0.8)";
+    c2d.shadowBlur = 35;
+    for (let i = 0; i < lines.length; i++) {
+      c2d.fillStyle = i === 0 ? "rgba(255, 255, 255, 0.96)" : "rgba(255, 255, 255, 0.85)";
+      c2d.fillText(lines[i], boxX + padX, boxY + padY + i * lineHeight);
+    }
+    c2d.restore();
+  }
+
+  function getBitmapSource(bitmapId, cx) {
+    const img = bitmapImages.get(String(bitmapId));
+    if (!img) return null;
+    if (!cx || isIdentityCx(cx)) return { src: img, alpha: 1 };
+    const hasRgb = cx[0]!==256 || cx[1]!==256 || cx[2]!==256 || cx[4]!==0 || cx[5]!==0 || cx[6]!==0;
+    const alpha = clamp255((255 * cx[3]) / 256 + cx[7]) / 255;
+    if (!hasRgb) return { src: img, alpha };
+    const key = `${bitmapId}|${cx.map((v) => Math.round(v)).join(",")}`;
+    let cached = bitmapPatterns.get(key);
+    if (!cached) {
+      const oc = document.createElement("canvas");
+      oc.width = img.naturalWidth || img.width;
+      oc.height = img.naturalHeight || img.height;
+      const octx = oc.getContext("2d");
+      octx.drawImage(img, 0, 0);
+      const idata = octx.getImageData(0, 0, oc.width, oc.height);
+      const d = idata.data;
+      const rm = cx[0]/256, gm = cx[1]/256, bm = cx[2]/256, am = cx[3]/256;
+      const ra = cx[4], ga = cx[5], ba = cx[6], aa = cx[7];
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = clamp255(d[i]*rm + ra);
+        d[i+1] = clamp255(d[i+1]*gm + ga);
+        d[i+2] = clamp255(d[i+2]*bm + ba);
+        d[i+3] = clamp255(d[i+3]*am + aa);
+      }
+      octx.putImageData(idata, 0, 0);
+      cached = oc;
+      if (bitmapPatterns.size > 64) bitmapPatterns.clear();
+      bitmapPatterns.set(key, cached);
+    }
+    return { src: cached, alpha: 1 };
+  }
+
+  function fillWithStyle(c2d, style, cx) {
+    if (style.t === 0) {
+      c2d.fillStyle = rgbaStr(style.c, cx);
+      c2d.fill("evenodd");
+    } else if (style.t === 0x10 || style.t === 0x12) {
+      const m = style.m;
+      if (Math.abs(m[0]*m[3] - m[1]*m[2]) < 1e-7) return;
+      c2d.save();
+      c2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      const grad = style.t === 0x10
+        ? c2d.createLinearGradient(-16384, 0, 16384, 0)
+        : c2d.createRadialGradient(0, 0, 0, 0, 0, 16384);
+      for (let i = 0; i < style.s.length; i++) {
+        grad.addColorStop(Math.max(0, Math.min(1, style.s[i][0] / 255)), rgbaStr(style.s[i][1], cx));
+      }
+      c2d.fillStyle = grad;
+      c2d.fill("evenodd");
+      c2d.restore();
+    } else if (style.t >= 0x40 && style.t <= 0x43) {
+      const bmp = getBitmapSource(style.id, cx);
+      if (!bmp) return;
+      const m = style.m;
+      if (Math.abs(m[0]*m[3] - m[1]*m[2]) < 1e-7) return;
+      c2d.save();
+      if (bmp.alpha < 1) c2d.globalAlpha *= bmp.alpha;
+      c2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      const rep = style.t === 0x40 || style.t === 0x42 ? "repeat" : "no-repeat";
+      c2d.fillStyle = c2d.createPattern(bmp.src, rep);
+      c2d.fill("evenodd");
+      c2d.restore();
+      const metaLines = BITMAP_META[String(style.id)];
+      if (metaLines) {
+        drawBitmapMetaOverlay(c2d, metaLines, m[4] + 160, m[5] + 220);
+      }
+    }
+  }
+
+  function renderShape(c2d, shape, cx) {
+    for (let li = 0; li < shape.layers.length; li++) {
+      const layer = shape.layers[li];
+      for (let fi = 0; fi < layer.f.length; fi++) {
+        c2d.beginPath();
+        traceStaticPaths(c2d, layer.f[fi].p);
+        fillWithStyle(c2d, layer.f[fi].s, cx);
+      }
+      if (layer.l.length > 0) {
+        c2d.lineCap = "round"; c2d.lineJoin = "round"; c2d.miterLimit = 3;
+        for (let si = 0; si < layer.l.length; si++) {
+          const ln = layer.l[si];
+          c2d.beginPath();
+          traceStaticPaths(c2d, ln.p);
+          c2d.lineWidth = ln.s.w === 0 ? 20 : ln.s.w;
+          c2d.strokeStyle = rgbaStr(ln.s.c, cx);
+          c2d.stroke();
+        }
+      }
+    }
+  }
+
+  function renderMorph(c2d, morph, ratio, cx) {
+    const t = Math.max(0, Math.min(1, (ratio || 0) / 65535));
+    for (let fi = 0; fi < morph.f.length; fi++) {
+      const fill = morph.f[fi], s = fill.s;
+      c2d.beginPath();
+      traceMorphPaths(c2d, fill.p, t);
+      if (s.t === 0) {
+        c2d.fillStyle = rgbaStr(lerpColor(s.c1, s.c2, t), cx);
+        c2d.fill("evenodd");
+      } else if (s.t === 0x10 || s.t === 0x12) {
+        const m = lerpMatrix(s.m1, s.m2, t);
+        if (Math.abs(m[0]*m[3] - m[1]*m[2]) < 1e-7) continue;
+        c2d.save();
+        c2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+        const grad = s.t === 0x10
+          ? c2d.createLinearGradient(-16384, 0, 16384, 0)
+          : c2d.createRadialGradient(0, 0, 0, 0, 0, 16384);
+        for (let k = 0; k < s.s.length; k++) {
+          const st = s.s[k];
+          grad.addColorStop(Math.max(0, Math.min(1, lerp(st[0], st[2], t) / 255)), rgbaStr(lerpColor(st[1], st[3], t), cx));
+        }
+        c2d.fillStyle = grad;
+        c2d.fill("evenodd");
+        c2d.restore();
+      }
+    }
+    if (morph.l.length > 0) {
+      c2d.lineCap = "round"; c2d.lineJoin = "round"; c2d.miterLimit = 3;
+      for (let si = 0; si < morph.l.length; si++) {
+        const ln = morph.l[si];
+        c2d.beginPath();
+        traceMorphPaths(c2d, ln.p, t);
+        const w = lerp(ln.s.w1, ln.s.w2, t);
+        c2d.lineWidth = w < 1 ? 20 : w;
+        c2d.strokeStyle = rgbaStr(lerpColor(ln.s.c1, ln.s.c2, t), cx);
+        c2d.stroke();
+      }
+    }
+  }
+
+  function renderText(c2d, textObj, cx) {
+    c2d.save();
+    const m = textObj.m;
+    c2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    let gx = 0, gy = 0;
+    for (let i = 0; i < textObj.r.length; i++) {
+      const rec = textObj.r[i];
+      const font = SCENE.fonts[String(rec.f)];
+      if (!font) continue;
+      const scale = rec.h / 1024;
+      c2d.fillStyle = rgbaStr(rec.c, cx);
+      if (rec.x !== null && rec.x !== undefined) gx = rec.x;
+      if (rec.y !== null && rec.y !== undefined) gy = rec.y;
+      for (let k = 0; k < rec.g.length; k++) {
+        const [gi, adv] = rec.g[k];
+        const gp = font.glyphs[gi];
+        if (gp && gp.length > 0) {
+          c2d.save();
+          c2d.translate(gx, gy);
+          c2d.scale(scale, scale);
+          c2d.beginPath();
+          traceStaticPaths(c2d, gp);
+          c2d.fill("evenodd");
+          c2d.restore();
+        }
+        gx += adv;
+      }
+    }
+    c2d.restore();
+  }
+
+  // Render moved Depth-371 subtitle onto the 16:9 picture with a semi-transparent black pill backdrop
+  function renderMovedSubtitle(c2d, textObj, cx) {
+    const b = textObj.b;
+    const padX = 180;
+    const padY = 85;
+    const alpha = cx ? clamp255((255 * cx[3]) / 256 + cx[7]) / 255 : 1;
+    if (alpha > 0.005) {
+      c2d.save();
+      c2d.fillStyle = `rgba(0, 0, 0, ${(0.62 * alpha).toFixed(4)})`;
+      drawRoundedRect(
+        c2d,
+        b[0] - padX,
+        b[2] - padY,
+        (b[1] - b[0]) + padX * 2,
+        (b[3] - b[2]) + padY * 2,
+        100
+      );
+      c2d.fill();
+      c2d.restore();
+    }
+    renderText(c2d, textObj, cx);
+  }
+
+  class Timeline {
+    constructor(frames, frameCount, isMain) {
+      this.frames = frames;
+      this.frameCount = frameCount || frames.length;
+      this.isMain = !!isMain;
+      this.frame = -1;
+      this.stopped = false;
+      this.displayList = new Map();
+      this._sortedCache = null;
+      this._lookaheadFrame = -2;
+      this._lookaheadMap = null;
+    }
+    reset() {
+      this.frame = -1; this.stopped = false;
+      this.displayList.clear(); this._sortedCache = null;
+      this._lookaheadFrame = -2; this._lookaheadMap = null;
+    }
+    getSorted() {
+      if (!this._sortedCache) {
+        this._sortedCache = Array.from(this.displayList.values()).sort((a, b) => a.depth - b.depth);
+      }
+      return this._sortedCache;
+    }
+    getLookahead() {
+      if (this.stopped || this.frame < 0) return null;
+      if (this._lookaheadFrame === this.frame) return this._lookaheadMap;
+      this._lookaheadFrame = this.frame;
+      let nextIdx = this.frame + 1, loopingSprite = false;
+      if (nextIdx >= this.frameCount) {
+        if (this.isMain) { this._lookaheadMap = null; return null; }
+        nextIdx = 0; loopingSprite = true;
+      }
+      const nextOps = this.frames[nextIdx];
+      if (!nextOps || nextOps.length === 0) { this._lookaheadMap = null; return null; }
+      const next2Idx = nextIdx + 1 < this.frameCount ? nextIdx + 1 : (!this.isMain ? 0 : -1);
+      const next2Ops = next2Idx >= 0 ? this.frames[next2Idx] : null;
+      let next2MatByDepth = null;
+      if (next2Ops) {
+        next2MatByDepth = new Map();
+        for (let i = 0; i < next2Ops.length; i++) {
+          const op = next2Ops[i];
+          if (op[0] === "P" && op[2] && op[4]) next2MatByDepth.set(op[1], op[4]);
+        }
+      }
+      const map = new Map();
+      for (let i = 0; i < nextOps.length; i++) {
+        const op = nextOps[i];
+        if (op[0] !== "P") continue;
+        const depth = op[1], move = op[2];
+        const inst = this.displayList.get(depth);
+        if (!inst) continue;
+        const cid = op[3] ?? null;
+        if (!loopingSprite) {
+          if (!move) continue;
+          if (cid !== null && cid !== inst.charId) continue;
+        } else {
+          if (cid !== inst.charId) continue;
+        }
+        const nextM = op[4] ?? (loopingSprite ? ID_MATRIX : null);
+        const nextCx = op[5] ?? (loopingSprite ? ID_CXFORM : null);
+        const nextRatio = op[6] ?? (loopingSprite ? 0 : null);
+        const target = {};
+        let any = false;
+        if (nextM && shouldInterpMatrix(inst, inst.matrix, nextM, next2MatByDepth ? next2MatByDepth.get(depth) : null)) {
+          target.m = nextM; any = true;
+        }
+        if (nextCx) { target.cx = nextCx; any = true; }
+        if (nextRatio !== null && !(inst.ratio > 50000 && nextRatio < 15000)) {
+          target.ratio = nextRatio; any = true;
+        }
+        if (any) map.set(depth, target);
+      }
+      this._lookaheadMap = map.size > 0 ? map : null;
+      return this._lookaheadMap;
+    }
+    applyFrame(idx) {
+      this.frame = idx; this._lookaheadFrame = -2;
+      const ops = this.frames[idx];
+      if (!ops) return;
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        if (op[0] === "P") {
+          const depth = op[1], move = op[2], charId = op[3] ?? null;
+          const matrix = op[4] ?? null, cxform = op[5] ?? null, ratio = op[6] ?? null, clipDepth = op[7] ?? null;
+          if (move && this.displayList.has(depth)) {
+            const inst = this.displayList.get(depth);
+            if (charId !== null && charId !== inst.charId) {
+              inst.charId = charId; inst.prevMatrix = null; inst.timeline = createChildTimeline(charId);
+            } else if (matrix !== null) {
+              inst.prevMatrix = inst.matrix;
+            }
+            if (matrix !== null) inst.matrix = matrix;
+            if (cxform !== null) inst.cxform = cxform;
+            if (ratio !== null) inst.ratio = ratio;
+            if (clipDepth !== null) inst.clipDepth = clipDepth;
+          } else if (charId !== null) {
+            this.displayList.set(depth, {
+              depth, charId, matrix: matrix || ID_MATRIX, prevMatrix: null,
+              cxform: cxform || ID_CXFORM, ratio: ratio || 0, clipDepth: clipDepth || 0,
+              timeline: createChildTimeline(charId),
+            });
+            this._sortedCache = null;
+          }
+        } else if (op[0] === "R") {
+          if (this.displayList.delete(op[1])) this._sortedCache = null;
+        } else if (op[0] === "A" && op[1] === "stop") {
+          this.stopped = true;
+        }
+      }
+    }
+    step() {
+      for (const inst of this.displayList.values()) {
+        if (inst.timeline && !inst.timeline.stopped) inst.timeline.step();
+      }
+      if (this.stopped) return;
+      let next = this.frame + 1;
+      if (next >= this.frameCount) {
+        if (this.isMain) { this.stopped = true; return; }
+        this.reset(); next = 0;
+      }
+      this.applyFrame(next);
+    }
+  }
+
+  function createChildTimeline(charId) {
+    const ch = SCENE.chars[String(charId)];
+    if (!ch || ch.type !== "sprite") return null;
+    const tl = new Timeline(ch.frames, ch.fc, false);
+    if (ch.frames.length > 0) tl.applyFrame(0);
+    return tl;
+  }
+
+  function traceMaskObject(c2d, inst, target, u) {
+    const ch = SCENE.chars[String(inst.charId)];
+    if (!ch) return;
+    c2d.save();
+    const m = u > 0 && target && target.m ? interpMatrix(inst.matrix, target.m, u) : inst.matrix;
+    c2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    if (ch.type === "shape") {
+      for (let li = 0; li < ch.layers.length; li++) {
+        for (let fi = 0; fi < ch.layers[li].f.length; fi++) traceStaticPaths(c2d, ch.layers[li].f[fi].p);
+      }
+    } else if (ch.type === "morph") {
+      const ratio = u > 0 && target && target.ratio !== undefined ? lerp(inst.ratio, target.ratio, u) : inst.ratio;
+      const t = Math.max(0, Math.min(1, (ratio || 0) / 65535));
+      for (let fi = 0; fi < ch.f.length; fi++) traceMorphPaths(c2d, ch.f[fi].p, t);
+    } else if (ch.type === "sprite" && inst.timeline) {
+      const childU = inst.timeline.stopped ? 0 : u;
+      const childLook = childU > 0 ? inst.timeline.getLookahead() : null;
+      const sorted = inst.timeline.getSorted();
+      for (let i = 0; i < sorted.length; i++) {
+        const ci = sorted[i];
+        traceMaskObject(c2d, ci, childLook ? childLook.get(ci.depth) : null, childU);
+      }
+    }
+    c2d.restore();
+  }
+
+  function renderTimeline(c2d, tl, parentCx, u) {
+    const sorted = tl.getSorted();
+    const lookahead = u > 0 ? tl.getLookahead() : null;
+    const maskStack = [];
+
+    for (let i = 0; i < sorted.length; i++) {
+      const inst = sorted[i];
+      // Remove global letterbox/vignette masks (Depth 370 & 372)
+      if (tl.isMain && (inst.depth === 370 || inst.depth === 372)) continue;
+      // Hide Credit link buttons & Replay button
+      if (tl.isMain && HIDDEN_CREDIT_CHAR_IDS.has(inst.charId)) continue;
+
+      while (maskStack.length > 0 && inst.depth > maskStack[maskStack.length - 1]) {
+        c2d.restore();
+        maskStack.pop();
+      }
+
+      const target = lookahead ? lookahead.get(inst.depth) : null;
+      if (inst.clipDepth > 0) {
+        c2d.save();
+        c2d.beginPath();
+        traceMaskObject(c2d, inst, target, u);
+        c2d.clip("evenodd");
+        maskStack.push(inst.clipDepth);
+        continue;
+      }
+
+      const ch = SCENE.chars[String(inst.charId)];
+      if (!ch) continue;
+
+      let m = u > 0 && target && target.m ? interpMatrix(inst.matrix, target.m, u) : inst.matrix;
+      const localCx = u > 0 && target && target.cx ? interpCx(inst.cxform, target.cx, u) : inst.cxform;
+      const ratio = u > 0 && target && target.ratio !== undefined ? lerp(inst.ratio, target.ratio, u) : inst.ratio;
+      const cx = composeCx(parentCx, localCx);
+
+      // Reposition Frame 2035+ bottom subtitles (Depth 371) onto the 16:9 frame with semi-transparent black pill
+      if (tl.isMain && inst.depth === 371 && ch.type === "text") {
+        c2d.save();
+        c2d.transform(m[0], m[1], m[2], m[3], m[4], SUBTITLE_TARGET_TY);
+        renderMovedSubtitle(c2d, ch, cx);
+        c2d.restore();
+        continue;
+      }
+
+      c2d.save();
+      c2d.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      if (ch.type === "shape") renderShape(c2d, ch, cx);
+      else if (ch.type === "morph") renderMorph(c2d, ch, ratio, cx);
+      else if (ch.type === "text") renderText(c2d, ch, cx);
+      else if (ch.type === "sprite" && inst.timeline) {
+        renderTimeline(c2d, inst.timeline, cx, inst.timeline.stopped ? 0 : u);
+      } else if (ch.type === "button") {
+        const recs = ch.r.slice().sort((a, b) => a.d - b.d);
+        for (let r = 0; r < recs.length; r++) {
+          const rec = recs[r];
+          if (!(rec.st & 1)) continue;
+          const rch = SCENE.chars[String(rec.id)];
+          if (!rch) continue;
+          const rcx = composeCx(cx, rec.cx || ID_CXFORM);
+          c2d.save();
+          const rm = rec.m;
+          c2d.transform(rm[0], rm[1], rm[2], rm[3], rm[4], rm[5]);
+          if (rch.type === "shape") renderShape(c2d, rch, rcx);
+          else if (rch.type === "text") renderText(c2d, rch, rcx);
+          c2d.restore();
+        }
+      }
+      c2d.restore();
+    }
+
+    while (maskStack.length > 0) {
+      c2d.restore();
+      maskStack.pop();
+    }
+  }
+
+  function renderFrame(tl, u) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = META.bgColor || "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.scale(canvas.width / TWIPS_W, canvas.height / CROP_H_TWIPS);
+    ctx.translate(0, -CROP_Y_TWIPS);
+    ctx.beginPath();
+    ctx.rect(0, CROP_Y_TWIPS, TWIPS_W, CROP_H_TWIPS);
+    ctx.clip();
+    renderTimeline(ctx, tl, ID_CXFORM, tl.stopped ? 0 : u);
+    ctx.restore();
+  }
+
+  function seekTimelineTo(tl, targetIdx) {
+    tl.reset();
+    for (let f = 0; f <= targetIdx; f++) {
+      if (f > 0) {
+        for (const inst of tl.displayList.values()) {
+          if (inst.timeline && !inst.timeline.stopped) inst.timeline.step();
+        }
+      }
+      tl.stopped = false;
+      tl.applyFrame(f);
+    }
+  }
+
+  // --- Driver ---
+  const params = new URLSearchParams(location.search);
+  const mode = params.get("mode") || "encode"; // "preview" or "encode"
+  const segId = params.get("seg") || "0";
+  const startF = parseInt(params.get("start") || "3", 10);   // inclusive 0-based SWF frame
+  const endF = parseInt(params.get("end") || "3647", 10);    // inclusive 0-based SWF frame
+  const previewFrames = (params.get("frames") || "").split(",").filter(Boolean).map(Number);
+
+  loadBitmaps().then(async () => {
+    const tl = new Timeline(SCENE.frames, META.frameCount, true);
+
+    if (mode === "preview") {
+      for (const f of previewFrames) {
+        seekTimelineTo(tl, f);
+        renderFrame(tl, 0);
+        const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+        await fetch(`/preview?frame=${f}`, { method: "POST", body: blob });
+      }
+      await fetch(`/done?seg=preview`, { method: "POST" });
+      document.title = "DONE";
+      return;
+    }
+
+    // Encode segment [startF .. endF] at 60 FPS (u=0.0 and u=0.5 per SWF frame)
+    const chunks = [];
+    let totalBytes = 0;
+    let encErr = null;
+    const encoder = new VideoEncoder({
+      output: (chunk) => {
+        const buf = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(buf);
+        chunks.push(buf);
+        totalBytes += buf.byteLength;
+      },
+      error: (e) => { encErr = e; },
+    });
+
+    encoder.configure({
+      codec: "avc1.640033", // H.264 High Profile Level 5.1 (4K60)
+      width: 3840,
+      height: 2160,
+      bitrate: 45_000_000,
+      bitrateMode: "variable",
+      framerate: 60,
+      avc: { format: "annexb" },
+      hardwareAcceleration: "prefer-software",
+    });
+
+    seekTimelineTo(tl, startF);
+    let outIdx = 0;
+    const totalOut = (endF - startF + 1) * 2;
+
+    for (let f = startF; f <= endF; f++) {
+      if (f > startF) {
+        tl.stopped = false;
+        tl.step();
+      }
+      for (let sub = 0; sub < 2; sub++) {
+        const u = (sub === 1 && f < META.frameCount - 1) ? 0.5 : 0.0;
+        renderFrame(tl, u);
+        // Backpressure so encoder queue never bloats RAM
+        while (encoder.encodeQueueSize > 8) {
+          await new Promise((r) => setTimeout(r, 2));
+        }
+        if (encErr) throw encErr;
+        const tsUs = Math.round((outIdx * 1_000_000) / 60);
+        const vf = new VideoFrame(canvas, { timestamp: tsUs, duration: 16667 });
+        encoder.encode(vf, { keyFrame: outIdx % 60 === 0 });
+        vf.close();
+        outIdx++;
+      }
+      if ((f - startF) % 40 === 0 || f === endF) {
+        fetch(`/progress?seg=${segId}&done=${outIdx}&total=${totalOut}`, { method: "POST" }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    await encoder.flush();
+    encoder.close();
+    if (encErr) throw encErr;
+
+    // Combine Annex-B buffers and upload segment
+    const merged = new Uint8Array(totalBytes);
+    let off = 0;
+    for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+    await fetch(`/upload?seg=${segId}`, { method: "POST", body: merged });
+    await fetch(`/done?seg=${segId}`, { method: "POST" });
+    document.title = "DONE";
+  }).catch(async (err) => {
+    await fetch(`/error?seg=${segId}&msg=${encodeURIComponent(String(err))}`, { method: "POST" }).catch(() => {});
+    document.title = "ERROR";
+  });
+})();
+</script>
+</body>
+</html>

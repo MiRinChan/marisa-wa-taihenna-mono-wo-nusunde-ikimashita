@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>魔理沙は大変なものを盗んでいきました</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="player" id="player">
+    <div class="stage-container" id="stageContainer">
+      <canvas id="stage"></canvas>
+    </div>
+
+    <!-- YouTube-style Settings Menu -->
+    <div class="yt-menu hidden" id="settingsMenu" role="menu">
+      <!-- Root menu -->
+      <div class="yt-menu-panel" data-panel="root">
+        <button class="yt-menu-item" data-open="speed" type="button">
+          <span class="yt-menu-left">
+            <svg class="mi" viewBox="0 0 24 24"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></svg>
+            <span>播放速度</span>
+          </span>
+          <span class="yt-menu-right">
+            <span id="speedValueLabel">正常</span>
+            <svg class="mi mi-sm" viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+          </span>
+        </button>
+
+        <button class="yt-menu-item" data-open="fps" type="button">
+          <span class="yt-menu-left">
+            <svg class="mi" viewBox="0 0 24 24"><path d="M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.962 8.962 0 0 0 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9a8.994 8.994 0 0 0 7.03-14.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"/></svg>
+            <span>帧率</span>
+          </span>
+          <span class="yt-menu-right">
+            <span id="fpsValueLabel">无上限</span>
+            <svg class="mi mi-sm" viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+          </span>
+        </button>
+
+        <button class="yt-menu-item" data-open="quality" type="button">
+          <span class="yt-menu-left">
+            <svg class="mi" viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
+            <span>画质</span>
+          </span>
+          <span class="yt-menu-right">
+            <span id="qualityValueLabel">最高</span>
+            <svg class="mi mi-sm" viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+          </span>
+        </button>
+      </div>
+
+      <!-- Speed submenu -->
+      <div class="yt-menu-panel hidden" data-panel="speed">
+        <button class="yt-menu-header" data-back="root" type="button">
+          <svg class="mi mi-sm" viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          <span>播放速度</span>
+        </button>
+        <div class="yt-menu-options" id="speedOptions">
+          <button class="yt-menu-opt" data-speed="0.5" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>0.5</span></button>
+          <button class="yt-menu-opt" data-speed="0.75" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>0.75</span></button>
+          <button class="yt-menu-opt active" data-speed="1" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>正常</span></button>
+          <button class="yt-menu-opt" data-speed="1.25" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>1.25</span></button>
+          <button class="yt-menu-opt" data-speed="1.5" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>1.5</span></button>
+          <button class="yt-menu-opt" data-speed="2" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>2</span></button>
+        </div>
+      </div>
+
+      <!-- FPS submenu -->
+      <div class="yt-menu-panel hidden" data-panel="fps">
+        <button class="yt-menu-header" data-back="root" type="button">
+          <svg class="mi mi-sm" viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          <span>帧率</span>
+        </button>
+        <div class="yt-menu-options" id="fpsOptions">
+          <button class="yt-menu-opt active" data-fps="unlocked" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>无上限</span></button>
+          <button class="yt-menu-opt" data-fps="native" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>30 FPS 原版</span></button>
+        </div>
+      </div>
+
+      <!-- Quality submenu -->
+      <div class="yt-menu-panel hidden" data-panel="quality">
+        <button class="yt-menu-header" data-back="root" type="button">
+          <svg class="mi mi-sm" viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          <span>画质</span>
+        </button>
+        <div class="yt-menu-options" id="qualityOptions">
+          <button class="yt-menu-opt active" data-quality="best" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>最高</span></button>
+          <button class="yt-menu-opt" data-quality="high" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>高</span></button>
+          <button class="yt-menu-opt" data-quality="medium" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>中</span></button>
+          <button class="yt-menu-opt" data-quality="low" type="button"><svg class="mi mi-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>低</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- YouTube-style Overlay Bottom Controls -->
+    <div class="yt-chrome" id="ytChrome">
+      <div class="yt-progress-wrap" id="progressWrap" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+        <div class="yt-progress-tooltip" id="progressTooltip">0:00</div>
+        <div class="yt-progress-track">
+          <div class="yt-progress-hover" id="progressHover"></div>
+          <div class="yt-progress-played" id="progressPlayed"></div>
+        </div>
+        <div class="yt-progress-thumb" id="progressThumb"></div>
+      </div>
+
+      <div class="yt-controls">
+        <div class="yt-left">
+          <button class="yt-btn" id="playBtn" type="button" title="播放 (Space)" aria-label="播放">
+            <svg class="mi" id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+
+          <button class="yt-btn" id="replayBtn" type="button" title="重播 (R)" aria-label="重播">
+            <svg class="mi" viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
+          </button>
+
+          <div class="yt-volume-group">
+            <button class="yt-btn" id="muteBtn" type="button" title="静音 (M)" aria-label="静音">
+              <svg class="mi" id="volIcon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+            </button>
+            <div class="yt-volume-slider-wrap">
+              <input type="range" class="yt-volume-slider" id="volSlider" min="0" max="1" step="0.02" value="0.85" aria-label="音量">
+            </div>
+          </div>
+
+          <div class="yt-time">
+            <span id="curTime">0:00</span>
+            <span class="yt-time-sep">/</span>
+            <span id="durTime">1:58</span>
+          </div>
+        </div>
+
+        <div class="yt-right">
+          <button class="yt-btn" id="settingsBtn" type="button" title="设置" aria-label="设置">
+            <svg class="mi" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+          </button>
+
+          <button class="yt-btn" id="fsNoSubBtn" type="button" title="不带字幕全屏 (16:9)" aria-label="不带字幕全屏">
+            <svg class="mi" id="fsNoSubIcon" viewBox="0 0 24 24"><path d="M19 6H5c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H5V8h14v8z"/></svg>
+          </button>
+
+          <button class="yt-btn" id="fsSubBtn" type="button" title="带字幕全屏 (F)" aria-label="带字幕全屏">
+            <svg class="mi" id="fsSubIcon" viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <audio id="bgm" src="assets/audio.mp3" preload="auto"></audio>
+  <script src="data/scene.js"></script>
+  <script src="player.js"></script>
+</body>
+</html>
